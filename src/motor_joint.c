@@ -309,7 +309,9 @@ void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
 		float massScale = joint->angularSpring.massScale;
 		float impulseScale = joint->angularSpring.impulseScale;
 
-		b3Vec3 cdot = b3Sub( wB, wA );
+		// AtomWorld: the spring damps toward the target's own spin, not toward none. A target that moves (a held
+		// blade's arc) was braked by its own spring every step; with no target spin set this is upstream exactly.
+		b3Vec3 cdot = b3Sub( b3Sub( wB, wA ), joint->angularVelocity );
 
 		float maxImpulse = context->h * joint->maxSpringTorque;
 		b3Vec3 oldImpulse = joint->angularSpringImpulse;
@@ -359,6 +361,9 @@ void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
 		float impulseScale = joint->linearSpring.impulseScale;
 
 		b3Vec3 cdot = b3Sub( b3Add( vB, b3Cross( wB, rB ) ), b3Add( vA, b3Cross( wA, rA ) ) );
+
+		// AtomWorld: damped toward the target's own velocity, as the angular spring above.
+		cdot = b3Sub( cdot, joint->linearVelocity );
 
 		//// K = [(1/m1 + 1/m2) * eye(2) - skew(r1) * invI1 * skew(r1) - skew(r2) * invI2 * skew(r2)]
 		b3Matrix3 sA = b3Skew( rA );
