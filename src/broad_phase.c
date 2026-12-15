@@ -49,6 +49,7 @@ void b3DestroyBroadPhase( b3BroadPhase* bp )
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
 		b3DestroyBitSet( &bp->movedProxies[i] );
+		b3Array_Destroy( bp->moveIndex[i] );
 	}
 	b3Array_Destroy( bp->moveArray );
 	b3DestroySet( &bp->pairSet );
@@ -68,16 +69,13 @@ static void b3UnBufferMove( b3BroadPhase* bp, int proxyKey )
 	{
 		b3ClearBit( set, proxyId );
 
-		// Purge from move buffer. Linear search.
-		// todo if I can iterate the move set then I don't need the moveArray
-		int count = bp->moveArray.count;
-		for ( int i = 0; i < count; ++i )
+		// Preserve the original swap removal order, including across proxy types.
+		int i = bp->moveIndex[proxyType].data[proxyId];
+		B3_ASSERT( bp->moveArray.data[i] == proxyKey );
+		b3Array_RemoveSwap( bp->moveArray, i );
+		if ( i < bp->moveArray.count )
 		{
-			if ( bp->moveArray.data[i] == proxyKey )
-			{
-				b3Array_RemoveSwap( bp->moveArray, i );
-				break;
-			}
+			b3IndexMove( bp, bp->moveArray.data[i], i );
 		}
 	}
 }

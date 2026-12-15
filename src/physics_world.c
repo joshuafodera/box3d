@@ -2514,6 +2514,7 @@ void b3World_DumpMemoryStats( b3WorldId worldId )
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
 		movedBytes += b3GetBitSetBytes( &world->broadPhase.movedProxies[i] );
+		movedBytes += b3Array_ByteCount( world->broadPhase.moveIndex[i] );
 	}
 	int moveArrayBytes = b3Array_ByteCount( world->broadPhase.moveArray );
 	b3HashSet* pairSet = &world->broadPhase.pairSet;

@@ -1269,6 +1269,17 @@ bool b3DeserializeIntoShell( const uint8_t* data, int size, b3World* world, b3Re
 		b3Array_Destroy( bp->moveArray );
 		b3Array_Create( bp->moveArray );
 		b3DesPodArray( r, bp->moveArray );
+		for ( int i = 0; r->ok && i < bp->moveArray.count; ++i )
+		{
+			int key = bp->moveArray.data[i];
+			b3BodyType type = B3_PROXY_TYPE( key );
+			if ( key < 0 || type >= b3_bodyTypeCount || !b3GetBit( &bp->movedProxies[type], B3_PROXY_ID( key ) ) )
+			{
+				r->ok = false;
+				break;
+			}
+			b3IndexMove( bp, key, i );
+		}
 
 		b3DesHashSet( r, &bp->pairSet );
 		// Transient moveResults/movePairs stay at shell's NULL/0

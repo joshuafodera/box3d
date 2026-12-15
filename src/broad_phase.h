@@ -32,6 +32,8 @@ typedef struct b3BroadPhase
 	// Paired with moveArray which preserves deterministic insertion order for pair queries.
 	b3BitSet movedProxies[b3_bodyTypeCount];
 	b3Array( int ) moveArray;
+	// Valid only for set bits in movedProxies. Derived from moveArray on snapshot restore.
+	b3Array( int ) moveIndex[b3_bodyTypeCount];
 
 	// These are the results from the pair query and are used to create new contacts
 	// in deterministic order.
@@ -64,6 +66,18 @@ bool b3BroadPhase_TestOverlap( const b3BroadPhase* bp, int proxyKeyA, int proxyK
 void b3ValidateBroadPhase( const b3BroadPhase* bp );
 void b3ValidateNoEnlarged( const b3BroadPhase* bp );
 
+static inline void b3IndexMove( b3BroadPhase* bp, int key, int index )
+{
+	b3BodyType type = B3_PROXY_TYPE( key );
+	int id = B3_PROXY_ID( key );
+	if ( id >= bp->moveIndex[type].count )
+	{
+		int size = b3MaxInt( id + 1, 2 * bp->moveIndex[type].count + 16 );
+		b3Array_Resize( bp->moveIndex[type], size );
+	}
+	bp->moveIndex[type].data[id] = index;
+}
+
 // This is what triggers new contact pairs to be created
 // Warning: this must be called in deterministic order
 static inline void b3BufferMove( b3BroadPhase* bp, int queryProxy )
@@ -74,6 +88,7 @@ static inline void b3BufferMove( b3BroadPhase* bp, int queryProxy )
 	if ( b3GetBit( set, proxyId ) == false )
 	{
 		b3SetBitGrow( set, proxyId );
+		b3IndexMove( bp, queryProxy, bp->moveArray.count );
 		b3Array_Push( bp->moveArray, queryProxy );
 	}
 }
