@@ -321,6 +321,53 @@ static bool b3PairQueryCallback( int proxyId, uint64_t userData, void* context )
 	return true;
 }
 
+// Consecutive proxies on one rigid body cannot collide with each other. Query
+// the union once and replay just the external leaves in tree traversal order.
+// A dense neighbourhood falls back to the original per-proxy query.
+enum { b3_moveBatchSize = 256, b3_candidateCapacity = 64 };
+typedef struct b3CandidateList
+{
+	b3World* world;
+	int bodyId;
+	int count;
+	int proxies[b3_candidateCapacity];
+} b3CandidateList;
+
+static bool b3CollectExternal( int proxyId, uint64_t userData, void* context )
+{
+	b3CandidateList* list = (b3CandidateList*)context;
+	if ( list->world->shapes.data[(int)userData].bodyId == list->bodyId )
+	{
+		return true;
+	}
+	if ( list->count == b3_candidateCapacity )
+	{
+		list->count = -1;
+		return false;
+	}
+	list->proxies[list->count++] = proxyId;
+	return true;
+}
+
+static void b3QueryCandidates( b3QueryPairContext* query, b3BodyType type, const b3CandidateList* list )
+{
+	const b3DynamicTree* tree = query->world->broadPhase.trees + type;
+	query->queryTreeType = type;
+	if ( list->count < 0 )
+	{
+		b3DynamicTree_Query( tree, query->aabb, B3_DEFAULT_MASK_BITS, false, b3PairQueryCallback, query );
+		return;
+	}
+	for ( int k = 0; k < list->count; ++k )
+	{
+		int id = list->proxies[k];
+		if ( b3AABB_Overlaps( b3DynamicTree_GetAABB( tree, id ), query->aabb ) )
+		{
+			b3PairQueryCallback( id, b3DynamicTree_GetUserData( tree, id ), query );
+		}
+	}
+}
+
 static void b3FindPairsTask( int startIndex, int endIndex, int workerIndex, void* context )
 {
 	b3TracyCZoneNC( pair_task, "Pair Task", b3_colorAquamarine, true );
@@ -334,6 +381,8 @@ static void b3FindPairsTask( int startIndex, int endIndex, int workerIndex, void
 	queryContext.world = world;
 	queryContext.compoundShapeIndex = B3_NULL_INDEX;
 
+	int batchEnd = startIndex;
+	b3CandidateList candidates[b3_bodyTypeCount];
 	for ( int i = startIndex; i < endIndex; ++i )
 	{
 		// Initialize move result for this moved proxy
@@ -357,26 +406,49 @@ static void b3FindPairsTask( int startIndex, int endIndex, int workerIndex, void
 		// Compound shape collision invocation is not supported
 		B3_VALIDATE( world->shapes.data[queryContext.queryShapeIndex].type != b3_compoundShape );
 
-		// Query trees. Only dynamic proxies collide with kinematic and static proxies.
-		// Using B3_DEFAULT_MASK_BITS so that b3Filter::groupIndex works.
-		// consider using bits = groupIndex > 0 ? B3_DEFAULT_MASK_BITS : maskBits
-		bool requireAllBits = false;
-		if ( proxyType == b3_dynamicBody )
+		if ( i == batchEnd )
 		{
-			queryContext.queryTreeType = b3_kinematicBody;
-			b3DynamicTree_Query( bp->trees + b3_kinematicBody, fatAABB, B3_DEFAULT_MASK_BITS, requireAllBits, b3PairQueryCallback,
-								 &queryContext );
+			int bodyId = world->shapes.data[queryContext.queryShapeIndex].bodyId;
+			b3AABB bounds = fatAABB;
+			batchEnd = i + 1;
+			while ( batchEnd < endIndex && batchEnd - i < b3_moveBatchSize )
+			{
+				int next = bp->moveArray.data[batchEnd];
+				if ( B3_PROXY_TYPE( next ) != proxyType )
+				{
+					break;
+				}
+				int id = B3_PROXY_ID( next );
+				int shapeId = (int)b3DynamicTree_GetUserData( baseTree, id );
+				if ( world->shapes.data[shapeId].bodyId != bodyId )
+				{
+					break;
+				}
+				bounds = b3AABB_Union( bounds, b3DynamicTree_GetAABB( baseTree, id ) );
+				++batchEnd;
+			}
 
-			queryContext.queryTreeType = b3_staticBody;
-			b3DynamicTree_Query( bp->trees + b3_staticBody, fatAABB, B3_DEFAULT_MASK_BITS, requireAllBits, b3PairQueryCallback,
-								 &queryContext );
+			for ( int type = 0; type < b3_bodyTypeCount; ++type )
+			{
+				b3CandidateList* list = candidates + type;
+				list->count = -1;
+				if ( batchEnd - i >= 4 && ( proxyType == b3_dynamicBody || type == b3_dynamicBody ) )
+				{
+					list->count = 0;
+					list->bodyId = bodyId;
+					list->world = world;
+					b3DynamicTree_Query( bp->trees + type, bounds, B3_DEFAULT_MASK_BITS, false, b3CollectExternal, list );
+				}
+			}
 		}
 
-		// All proxies collide with dynamic proxies
-		// Using B3_DEFAULT_MASK_BITS so that b3Filter::groupIndex works.
-		queryContext.queryTreeType = b3_dynamicBody;
-		b3DynamicTree_Query( bp->trees + b3_dynamicBody, fatAABB, B3_DEFAULT_MASK_BITS, requireAllBits, b3PairQueryCallback,
-							 &queryContext );
+		// Keep the original per-move callback order, including compound traversal.
+		if ( proxyType == b3_dynamicBody )
+		{
+			b3QueryCandidates( &queryContext, b3_kinematicBody, candidates + b3_kinematicBody );
+			b3QueryCandidates( &queryContext, b3_staticBody, candidates + b3_staticBody );
+		}
+		b3QueryCandidates( &queryContext, b3_dynamicBody, candidates + b3_dynamicBody );
 	}
 
 	b3TracyCZoneEnd( pair_task );
